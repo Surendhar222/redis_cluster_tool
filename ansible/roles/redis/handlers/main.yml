@@ -1,0 +1,10 @@
+---
+- name: restart redis
+  shell: |
+    kill $(cat {{ redis_pid_dir }}/redis.pid 2>/dev/null) 2>/dev/null || true
+    sleep 2
+    {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf --daemonize yes \
+      --pidfile {{ redis_pid_dir }}/redis.pid \
+      --logfile {{ redis_log_dir }}/redis.log
+  args:
+    executable: /bin/bash

@@ -1,0 +1,7 @@
+---
+- name: Deploy Redis configuration
+  template:
+    src: redis.conf.j2
+    dest: "{{ redis_conf_dir }}/redis.conf"
+    mode: '0644'
+  notify: restart redis

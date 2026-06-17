@@ -1,0 +1,9 @@
+{
+  "command": "rollback",
+  "timestamp": "2026-06-17T13:51:14.761524",
+  "data": {
+    "from_version": "7.2.6",
+    "target_version": "7.0.15",
+    "status": "success"
+  }
+}

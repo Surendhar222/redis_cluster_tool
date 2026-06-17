@@ -1,0 +1,57 @@
+---
+- name: Scale out Redis Cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    add_nodes: 2
+
+  tasks:
+    - name: "[Pre-flight] Check cluster is healthy"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_info
+      changed_when: false
+
+    - name: "[Pre-flight] Fail if cluster not ok"
+      fail:
+        msg: "Cluster is not healthy. Cannot scale out."
+      when: "'cluster_state:ok' not in cluster_info.stdout"
+
+    - name: "[Pre-flight] Get current cluster nodes"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster nodes
+      register: current_nodes
+      changed_when: false
+
+    - name: "[Pre-flight] Print current topology"
+      debug:
+        msg: "{{ current_nodes.stdout_lines }}"
+
+    - name: "Rebalance slots across all masters"
+      shell: |
+        /opt/redis/bin/redis-cli --cluster rebalance \
+          10.10.0.11:6379 \
+          --cluster-use-empty-masters
+      register: rebalance_result
+      args:
+        executable: /bin/bash
+      ignore_errors: yes
+
+    - name: "Print rebalance result"
+      debug:
+        msg: "{{ rebalance_result.stdout_lines }}"
+
+    - name: "Verify cluster after scale out"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: final_info
+      changed_when: false
+
+    - name: "Print final cluster state"
+      debug:
+        msg: "{{ final_info.stdout_lines }}"
+
+    - name: "SCALE OUT COMPLETE"
+      debug:
+        msg:
+          - "════════════════════════════════════"
+          - "   SCALE OUT COMPLETE               "
+          - "   Slots rebalanced across masters  "
+          - "════════════════════════════════════"

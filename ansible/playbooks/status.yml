@@ -1,0 +1,56 @@
+---
+- name: Get Redis Cluster Status
+  hosts: redis-node-1
+  gather_facts: no
+
+  tasks:
+    - name: Get cluster info
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_info
+      changed_when: false
+
+    - name: Get cluster nodes
+      command: /opt/redis/bin/redis-cli -p 6379 cluster nodes
+      register: cluster_nodes
+      changed_when: false
+
+    - name: Print cluster info
+      debug:
+        msg: "{{ cluster_info.stdout_lines }}"
+
+    - name: Print cluster nodes
+      debug:
+        msg: "{{ cluster_nodes.stdout_lines }}"
+
+- name: Get per-node status
+  hosts: redis_nodes
+  gather_facts: no
+
+  tasks:
+    - name: Get Redis version
+      command: /opt/redis/bin/redis-server --version
+      register: redis_version
+      changed_when: false
+
+    - name: Get memory info
+      command: /opt/redis/bin/redis-cli -p 6379 info memory
+      register: memory_info
+      changed_when: false
+
+    - name: Get replication info
+      command: /opt/redis/bin/redis-cli -p 6379 info replication
+      register: replication_info
+      changed_when: false
+
+    - name: Get dbsize
+      command: /opt/redis/bin/redis-cli -p 6379 dbsize
+      register: dbsize
+      changed_when: false
+
+    - name: Print node status
+      debug:
+        msg:
+          - "Node     : {{ inventory_hostname }}"
+          - "Version  : {{ redis_version.stdout }}"
+          - "Keys     : {{ dbsize.stdout }}"
+          - "Replication: {{ replication_info.stdout_lines }}"

@@ -1,0 +1,380 @@
+./redis-tool provision --version 7.0.15 --masters 3 --replicas-per-master 1
+
+=== Checking Prerequisites ===
+
+Installed:
+✓ podman: podman version 4.9.3
+✓ ansible: ansible [core 2.16.3]
+✓ ansible-playbook: ansible-playbook [core 2.16.3]
+✓ python3: Python 3.12.3
+
+All prerequisites satisfied. Proceeding...
+
+
+=== Provisioning Redis Cluster ===
+
+→ Version  : 7.0.15
+→ Masters  : 3
+→ Replicas : 1 per master
+
+→ Running: ansible-playbook playbooks/provision.yml -e target_version=7.0.15 -e redis_masters_count=3 -e redis_replicas_per_master=1
+
+PLAY [Provision Redis on all nodes] **********************************************************************************************************************************************************
+
+TASK [Gathering Facts] ***********************************************************************************************************************************************************************
+ok: [redis-node-3]
+ok: [redis-node-5]
+ok: [redis-node-6]
+ok: [redis-node-1]
+ok: [redis-node-2]
+ok: [redis-node-4]
+
+TASK [redis : Create required directories] ***************************************************************************************************************************************************
+changed: [redis-node-1] => (item=/opt/redis)
+changed: [redis-node-6] => (item=/opt/redis)
+changed: [redis-node-4] => (item=/opt/redis)
+changed: [redis-node-5] => (item=/opt/redis)
+changed: [redis-node-2] => (item=/opt/redis)
+changed: [redis-node-3] => (item=/opt/redis)
+changed: [redis-node-6] => (item=/opt/redis/bin)
+changed: [redis-node-1] => (item=/opt/redis/bin)
+changed: [redis-node-4] => (item=/opt/redis/bin)
+changed: [redis-node-5] => (item=/opt/redis/bin)
+changed: [redis-node-2] => (item=/opt/redis/bin)
+changed: [redis-node-3] => (item=/opt/redis/bin)
+changed: [redis-node-1] => (item=/etc/redis)
+changed: [redis-node-6] => (item=/etc/redis)
+changed: [redis-node-5] => (item=/etc/redis)
+changed: [redis-node-4] => (item=/etc/redis)
+changed: [redis-node-2] => (item=/etc/redis)
+changed: [redis-node-3] => (item=/etc/redis)
+changed: [redis-node-1] => (item=/var/lib/redis)
+changed: [redis-node-6] => (item=/var/lib/redis)
+changed: [redis-node-2] => (item=/var/lib/redis)
+changed: [redis-node-4] => (item=/var/lib/redis)
+changed: [redis-node-5] => (item=/var/lib/redis)
+changed: [redis-node-3] => (item=/var/lib/redis)
+changed: [redis-node-1] => (item=/var/log/redis)
+changed: [redis-node-6] => (item=/var/log/redis)
+changed: [redis-node-2] => (item=/var/log/redis)
+changed: [redis-node-4] => (item=/var/log/redis)
+changed: [redis-node-5] => (item=/var/log/redis)
+changed: [redis-node-3] => (item=/var/log/redis)
+changed: [redis-node-1] => (item=/var/run/redis)
+changed: [redis-node-6] => (item=/var/run/redis)
+changed: [redis-node-4] => (item=/var/run/redis)
+changed: [redis-node-2] => (item=/var/run/redis)
+changed: [redis-node-3] => (item=/var/run/redis)
+changed: [redis-node-5] => (item=/var/run/redis)
+
+TASK [redis : Check if Redis 7.0.15 is already installed] ************************************************************************************************************************************
+ok: [redis-node-2]
+ok: [redis-node-3]
+ok: [redis-node-6]
+ok: [redis-node-4]
+ok: [redis-node-1]
+ok: [redis-node-5]
+
+TASK [redis : Check installed Redis version] *************************************************************************************************************************************************
+skipping: [redis-node-1]
+skipping: [redis-node-2]
+skipping: [redis-node-3]
+skipping: [redis-node-4]
+skipping: [redis-node-5]
+skipping: [redis-node-6]
+
+TASK [redis : Set redis already installed fact] **********************************************************************************************************************************************
+ok: [redis-node-1]
+ok: [redis-node-2]
+ok: [redis-node-3]
+ok: [redis-node-4]
+ok: [redis-node-5]
+ok: [redis-node-6]
+
+TASK [redis : Download Redis 7.0.15 source] **************************************************************************************************************************************************
+[WARNING]: Module remote_tmp /root/.ansible/tmp did not exist and was created with a mode of 0700, this may cause issues when running as another user. To avoid this, create the remote_tmp
+dir with the correct permissions manually
+changed: [redis-node-1]
+changed: [redis-node-2]
+changed: [redis-node-5]
+changed: [redis-node-4]
+changed: [redis-node-3]
+changed: [redis-node-6]
+
+TASK [redis : Extract Redis source] **********************************************************************************************************************************************************
+changed: [redis-node-3]
+changed: [redis-node-1]
+changed: [redis-node-4]
+changed: [redis-node-5]
+changed: [redis-node-2]
+changed: [redis-node-6]
+
+TASK [redis : Compile Redis from source] *****************************************************************************************************************************************************
+changed: [redis-node-1]
+changed: [redis-node-4]
+changed: [redis-node-3]
+changed: [redis-node-2]
+changed: [redis-node-5]
+changed: [redis-node-6]
+
+TASK [redis : Install Redis binaries] ********************************************************************************************************************************************************
+changed: [redis-node-3] => (item=redis-server)
+changed: [redis-node-2] => (item=redis-server)
+changed: [redis-node-4] => (item=redis-server)
+changed: [redis-node-6] => (item=redis-server)
+changed: [redis-node-5] => (item=redis-server)
+changed: [redis-node-1] => (item=redis-server)
+changed: [redis-node-3] => (item=redis-cli)
+changed: [redis-node-2] => (item=redis-cli)
+changed: [redis-node-6] => (item=redis-cli)
+changed: [redis-node-4] => (item=redis-cli)
+changed: [redis-node-1] => (item=redis-cli)
+changed: [redis-node-5] => (item=redis-cli)
+changed: [redis-node-3] => (item=redis-benchmark)
+changed: [redis-node-2] => (item=redis-benchmark)
+changed: [redis-node-6] => (item=redis-benchmark)
+changed: [redis-node-1] => (item=redis-benchmark)
+changed: [redis-node-4] => (item=redis-benchmark)
+changed: [redis-node-5] => (item=redis-benchmark)
+
+TASK [redis : Verify Redis installation] *****************************************************************************************************************************************************
+ok: [redis-node-4]
+ok: [redis-node-5]
+ok: [redis-node-3]
+ok: [redis-node-1]
+ok: [redis-node-2]
+ok: [redis-node-6]
+
+TASK [redis : Print Redis version installed] *************************************************************************************************************************************************
+ok: [redis-node-1] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=7ca7a5a000e1038e"
+}
+ok: [redis-node-2] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=7f4129981c55869"
+}
+ok: [redis-node-3] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=c80d9dbfc9541fed"
+}
+ok: [redis-node-4] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=f1537cea838defa7"
+}
+ok: [redis-node-5] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=3eaaf3cccb1ca823"
+}
+ok: [redis-node-6] => {
+    "msg": "✓ Redis installed: Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.2.1 bits=64 build=45f944f54a38f3c4"
+}
+
+TASK [redis : Deploy Redis configuration] ****************************************************************************************************************************************************
+changed: [redis-node-1]
+changed: [redis-node-2]
+changed: [redis-node-3]
+changed: [redis-node-5]
+changed: [redis-node-6]
+changed: [redis-node-4]
+
+TASK [redis : Create Redis systemd service file] *********************************************************************************************************************************************
+changed: [redis-node-3]
+changed: [redis-node-1]
+changed: [redis-node-4]
+changed: [redis-node-2]
+changed: [redis-node-5]
+changed: [redis-node-6]
+
+TASK [redis : Clean stale pid and cluster config files] **************************************************************************************************************************************
+ok: [redis-node-1] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-4] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-3] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-2] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-6] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-5] => (item=/var/run/redis/redis.pid)
+ok: [redis-node-4] => (item=/etc/redis/nodes.conf)
+ok: [redis-node-1] => (item=/etc/redis/nodes.conf)
+ok: [redis-node-2] => (item=/etc/redis/nodes.conf)
+ok: [redis-node-6] => (item=/etc/redis/nodes.conf)
+ok: [redis-node-5] => (item=/etc/redis/nodes.conf)
+ok: [redis-node-3] => (item=/etc/redis/nodes.conf)
+
+TASK [redis : Enable and start Redis service] ************************************************************************************************************************************************
+changed: [redis-node-2]
+changed: [redis-node-1]
+changed: [redis-node-3]
+changed: [redis-node-5]
+changed: [redis-node-4]
+changed: [redis-node-6]
+
+TASK [redis : Wait for Redis to start] *******************************************************************************************************************************************************
+ok: [redis-node-2]
+ok: [redis-node-3]
+ok: [redis-node-1]
+ok: [redis-node-5]
+ok: [redis-node-4]
+ok: [redis-node-6]
+
+TASK [redis : Verify Redis is running] *******************************************************************************************************************************************************
+ok: [redis-node-1]
+ok: [redis-node-2]
+ok: [redis-node-3]
+ok: [redis-node-5]
+ok: [redis-node-4]
+ok: [redis-node-6]
+
+TASK [redis : Print Redis status] ************************************************************************************************************************************************************
+ok: [redis-node-1] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+ok: [redis-node-2] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+ok: [redis-node-3] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+ok: [redis-node-4] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+ok: [redis-node-5] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+ok: [redis-node-6] => {
+    "msg": "✓ Redis is running on port 6379: PONG"
+}
+
+RUNNING HANDLER [redis : restart redis] ******************************************************************************************************************************************************
+changed: [redis-node-1]
+changed: [redis-node-2]
+changed: [redis-node-3]
+changed: [redis-node-4]
+changed: [redis-node-5]
+changed: [redis-node-6]
+
+PLAY [Form Redis Cluster] ********************************************************************************************************************************************************************
+
+TASK [Wait for all Redis nodes to be ready] **************************************************************************************************************************************************
+ok: [redis-node-1] => (item=10.10.0.11)
+ok: [redis-node-1] => (item=10.10.0.12)
+ok: [redis-node-1] => (item=10.10.0.13)
+ok: [redis-node-1] => (item=10.10.0.14)
+ok: [redis-node-1] => (item=10.10.0.15)
+ok: [redis-node-1] => (item=10.10.0.16)
+
+TASK [Check if cluster already formed] *******************************************************************************************************************************************************
+ok: [redis-node-1]
+
+TASK [Set cluster formed fact] ***************************************************************************************************************************************************************
+ok: [redis-node-1]
+
+TASK [Form the Redis Cluster] ****************************************************************************************************************************************************************
+changed: [redis-node-1]
+
+TASK [Print cluster formation output] ********************************************************************************************************************************************************
+ok: [redis-node-1] => {
+    "msg": [
+        ">>> Performing hash slots allocation on 6 nodes...",
+        "Master[0] -> Slots 0 - 5460",
+        "Master[1] -> Slots 5461 - 10922",
+        "Master[2] -> Slots 10923 - 16383",
+        "Adding replica 10.10.0.15:6379 to 10.10.0.11:6379",
+        "Adding replica 10.10.0.16:6379 to 10.10.0.12:6379",
+        "Adding replica 10.10.0.14:6379 to 10.10.0.13:6379",
+        "M: 1dd847777824234da33dd9f15d2b23ff9e144a79 10.10.0.11:6379",
+        "   slots:[0-5460] (5461 slots) master",
+        "M: aac503990f0630a10d6d300efb02cbf54aa8dc1d 10.10.0.12:6379",
+        "   slots:[5461-10922] (5462 slots) master",
+        "M: ebb5f19e11c396e04f6cd09ecba31514980f6ff3 10.10.0.13:6379",
+        "   slots:[10923-16383] (5461 slots) master",
+        "S: f300f490a5c2814c6d5d32f0822a28ac43ffcd56 10.10.0.14:6379",
+        "   replicates ebb5f19e11c396e04f6cd09ecba31514980f6ff3",
+        "S: 2eac6619c34a53eccfffe413cae20f10726611f3 10.10.0.15:6379",
+        "   replicates 1dd847777824234da33dd9f15d2b23ff9e144a79",
+        "S: 762dd9a487760e2ea31f958e09d7260c0f7b7576 10.10.0.16:6379",
+        "   replicates aac503990f0630a10d6d300efb02cbf54aa8dc1d",
+        "Can I set the above configuration? (type 'yes' to accept): >>> Nodes configuration updated",
+        ">>> Assign a different config epoch to each node",
+        ">>> Sending CLUSTER MEET messages to join the cluster",
+        "Waiting for the cluster to join",
+        ".",
+        ">>> Performing Cluster Check (using node 10.10.0.11:6379)",
+        "M: 1dd847777824234da33dd9f15d2b23ff9e144a79 10.10.0.11:6379",
+        "   slots:[0-5460] (5461 slots) master",
+        "   1 additional replica(s)",
+        "S: 762dd9a487760e2ea31f958e09d7260c0f7b7576 10.10.0.16:6379",
+        "   slots: (0 slots) slave",
+        "   replicates aac503990f0630a10d6d300efb02cbf54aa8dc1d",
+        "M: aac503990f0630a10d6d300efb02cbf54aa8dc1d 10.10.0.12:6379",
+        "   slots:[5461-10922] (5462 slots) master",
+        "   1 additional replica(s)",
+        "S: f300f490a5c2814c6d5d32f0822a28ac43ffcd56 10.10.0.14:6379",
+        "   slots: (0 slots) slave",
+        "   replicates ebb5f19e11c396e04f6cd09ecba31514980f6ff3",
+        "M: ebb5f19e11c396e04f6cd09ecba31514980f6ff3 10.10.0.13:6379",
+        "   slots:[10923-16383] (5461 slots) master",
+        "   1 additional replica(s)",
+        "S: 2eac6619c34a53eccfffe413cae20f10726611f3 10.10.0.15:6379",
+        "   slots: (0 slots) slave",
+        "   replicates 1dd847777824234da33dd9f15d2b23ff9e144a79",
+        "[OK] All nodes agree about slots configuration.",
+        ">>> Check for open slots...",
+        ">>> Check slots coverage...",
+        "[OK] All 16384 slots covered."
+    ]
+}
+
+TASK [Cluster already formed] ****************************************************************************************************************************************************************
+skipping: [redis-node-1]
+
+TASK [Wait for cluster to stabilize] *********************************************************************************************************************************************************
+Pausing for 5 seconds
+(ctrl+C then 'C' = continue early, ctrl+C then 'A' = abort)
+ok: [redis-node-1]
+
+TASK [Verify cluster state] ******************************************************************************************************************************************************************
+ok: [redis-node-1]
+
+TASK [Print final cluster info] **************************************************************************************************************************************************************
+ok: [redis-node-1] => {
+    "msg": [
+        "cluster_state:ok",
+        "cluster_slots_assigned:16384",
+        "cluster_slots_ok:16384",
+        "cluster_slots_pfail:0",
+        "cluster_slots_fail:0",
+        "cluster_known_nodes:6",
+        "cluster_size:3",
+        "cluster_current_epoch:6",
+        "cluster_my_epoch:1",
+        "cluster_stats_messages_ping_sent:17",
+        "cluster_stats_messages_pong_sent:23",
+        "cluster_stats_messages_sent:40",
+        "cluster_stats_messages_ping_received:18",
+        "cluster_stats_messages_pong_received:17",
+        "cluster_stats_messages_meet_received:5",
+        "cluster_stats_messages_received:40",
+        "total_cluster_links_buffer_limit_exceeded:0"
+    ]
+}
+
+PLAY RECAP ***********************************************************************************************************************************************************************************
+redis-node-1               : ok=26   changed=10   unreachable=0    failed=0    skipped=2    rescued=0    ignored=0   
+redis-node-2               : ok=18   changed=9    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+redis-node-3               : ok=18   changed=9    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+redis-node-4               : ok=18   changed=9    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+redis-node-5               : ok=18   changed=9    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+redis-node-6               : ok=18   changed=9    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+
+✓ Provisioning complete!
+
+
+=== Redis Cluster Status ===
+
+Cluster State: ok
+
+MASTERS
+  10.10.0.12:6379 [master] v7.0.15 slots: 5461-10922 keys: 0 mem: 1.82M
+  10.10.0.13:6379 [master] v7.0.15 slots: 10923-16383 keys: 0 mem: 1.83M
+  10.10.0.11:6379 [master] v7.0.15 slots: 0-5460 keys: 0 mem: 1.80M
+
+REPLICAS
+  10.10.0.16:6379 [replica] v7.0.15 replicating: 10.10.0.12:6379 mem: 1.72M
+  10.10.0.14:6379 [replica] v7.0.15 replicating: 10.10.0.13:6379 mem: 1.72M
+  10.10.0.15:6379 [replica] v7.0.15 replicating: 10.10.0.11:6379 mem: 1.76M
+

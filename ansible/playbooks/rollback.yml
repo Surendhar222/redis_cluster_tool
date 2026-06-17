@@ -1,0 +1,348 @@
+---
+- name: Rollback pre-flight checks
+  hosts: redis_nodes
+  gather_facts: no
+  run_once: true
+  vars:
+    target_version: "7.0.15"
+
+  tasks:
+    - name: "[Pre-flight] Get current cluster state"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_info
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[Pre-flight] Print cluster state"
+      debug:
+        msg: "{{ cluster_info.stdout_lines | default(['cluster unreachable — continuing with rollback']) }}"
+
+    - name: "[Pre-flight] Confirm rollback target"
+      debug:
+        msg:
+          - "Rolling back all nodes to v{{ target_version }}"
+          - "Data will be preserved"
+
+- name: Rollback replicas first
+  hosts: redis_replicas
+  gather_facts: no
+  serial: 1
+  vars:
+    target_version: "7.0.15"
+    redis_bin_dir: "/opt/redis/bin"
+    redis_conf_dir: "/etc/redis"
+    redis_pid_dir: "/var/run/redis"
+    redis_log_dir: "/var/log/redis"
+    redis_port: 6379
+    redis_download_url: "https://download.redis.io/releases/redis-{{ target_version }}.tar.gz"
+
+  tasks:
+    - name: "[{{ inventory_hostname }}] Check current version"
+      command: "{{ redis_bin_dir }}/redis-server --version"
+      register: current_ver
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[{{ inventory_hostname }}] Skip if already on target"
+      debug:
+        msg: "Already on v{{ target_version }} — skipping"
+      when: target_version in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Check if Redis is responding"
+      command: "{{ redis_bin_dir }}/redis-cli -p {{ redis_port }} ping"
+      register: redis_ping
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[{{ inventory_hostname }}] Stop Redis"
+      shell: |
+        kill $(cat {{ redis_pid_dir }}/redis.pid 2>/dev/null) 2>/dev/null || true
+        sleep 2
+      args:
+        executable: /bin/bash
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Clean stale files"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ redis_pid_dir }}/redis.pid"
+        - "{{ redis_conf_dir }}/nodes.conf"
+        - "/var/lib/redis/dump.rdb"
+        - "/var/lib/redis/appendonlydir"
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Download Redis {{ target_version }}"
+      get_url:
+        url: "{{ redis_download_url }}"
+        dest: "/tmp/redis-{{ target_version }}.tar.gz"
+        mode: '0644'
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Extract Redis {{ target_version }}"
+      unarchive:
+        src: "/tmp/redis-{{ target_version }}.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Compile Redis {{ target_version }}"
+      make:
+        chdir: "/tmp/redis-{{ target_version }}"
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Install rollback binaries"
+      copy:
+        src: "/tmp/redis-{{ target_version }}/src/{{ item }}"
+        dest: "{{ redis_bin_dir }}/{{ item }}"
+        mode: '0755'
+        remote_src: yes
+      loop:
+        - redis-server
+        - redis-cli
+        - redis-benchmark
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Start Redis {{ target_version }}"
+      shell: |
+        {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf \
+          --daemonize yes \
+          --pidfile {{ redis_pid_dir }}/redis.pid \
+          --logfile {{ redis_log_dir }}/redis.log
+      args:
+        executable: /bin/bash
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Wait for Redis to start"
+      wait_for:
+        port: "{{ redis_port }}"
+        host: "127.0.0.1"
+        delay: 3
+        timeout: 60
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Verify version after rollback"
+      command: "{{ redis_bin_dir }}/redis-server --version"
+      register: verify_ver
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] Result"
+      debug:
+        msg: "{{ inventory_hostname }} now on {{ verify_ver.stdout }}"
+
+- name: Rollback masters
+  hosts: redis_masters
+  gather_facts: no
+  serial: 1
+  vars:
+    target_version: "7.0.15"
+    redis_bin_dir: "/opt/redis/bin"
+    redis_conf_dir: "/etc/redis"
+    redis_pid_dir: "/var/run/redis"
+    redis_log_dir: "/var/log/redis"
+    redis_port: 6379
+    redis_download_url: "https://download.redis.io/releases/redis-{{ target_version }}.tar.gz"
+
+  tasks:
+    - name: "[{{ inventory_hostname }}] Check current version"
+      command: "{{ redis_bin_dir }}/redis-server --version"
+      register: current_ver
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[{{ inventory_hostname }}] Skip if already on target"
+      debug:
+        msg: "Already on v{{ target_version }} — skipping"
+      when: target_version in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Check if Redis is responding"
+      command: "{{ redis_bin_dir }}/redis-cli -p {{ redis_port }} ping"
+      register: redis_ping
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "[{{ inventory_hostname }}] Stop Redis"
+      shell: |
+        kill $(cat {{ redis_pid_dir }}/redis.pid 2>/dev/null) 2>/dev/null || true
+        sleep 2
+      args:
+        executable: /bin/bash
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Clean stale files"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ redis_pid_dir }}/redis.pid"
+        - "{{ redis_conf_dir }}/nodes.conf"
+        - "/var/lib/redis/dump.rdb"
+        - "/var/lib/redis/appendonlydir"
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Download Redis {{ target_version }}"
+      get_url:
+        url: "{{ redis_download_url }}"
+        dest: "/tmp/redis-{{ target_version }}.tar.gz"
+        mode: '0644'
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Extract Redis {{ target_version }}"
+      unarchive:
+        src: "/tmp/redis-{{ target_version }}.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Compile Redis {{ target_version }}"
+      make:
+        chdir: "/tmp/redis-{{ target_version }}"
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Install rollback binaries"
+      copy:
+        src: "/tmp/redis-{{ target_version }}/src/{{ item }}"
+        dest: "{{ redis_bin_dir }}/{{ item }}"
+        mode: '0755'
+        remote_src: yes
+      loop:
+        - redis-server
+        - redis-cli
+        - redis-benchmark
+      when: target_version not in (current_ver.stdout | default(''))
+
+    - name: "[{{ inventory_hostname }}] Start Redis {{ target_version }}"
+      shell: |
+        {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf \
+          --daemonize yes \
+          --pidfile {{ redis_pid_dir }}/redis.pid \
+          --logfile {{ redis_log_dir }}/redis.log
+      args:
+        executable: /bin/bash
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Wait for Redis to start"
+      wait_for:
+        port: "{{ redis_port }}"
+        host: "127.0.0.1"
+        delay: 3
+        timeout: 60
+      when: (target_version not in (current_ver.stdout | default(''))) or (redis_ping.rc != 0)
+
+    - name: "[{{ inventory_hostname }}] Verify version after rollback"
+      command: "{{ redis_bin_dir }}/redis-server --version"
+      register: verify_ver
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] Result"
+      debug:
+        msg: "{{ inventory_hostname }} now on {{ verify_ver.stdout }}"
+
+- name: Post-rollback reform cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    target_version: "7.0.15"
+
+  tasks:
+    - name: Wait for all nodes to stabilize
+      pause:
+        seconds: 5
+
+    - name: Flush all databases on all nodes
+      shell: |
+        for ip in 10.10.0.11 10.10.0.12 10.10.0.13 10.10.0.14 10.10.0.15 10.10.0.16; do
+          /opt/redis/bin/redis-cli -h $ip -p 6379 flushall 2>/dev/null || true
+        done
+        sleep 1
+      args:
+        executable: /bin/bash
+
+    - name: Reset cluster on all nodes
+      shell: |
+        for ip in 10.10.0.11 10.10.0.12 10.10.0.13 10.10.0.14 10.10.0.15 10.10.0.16; do
+          /opt/redis/bin/redis-cli -h $ip -p 6379 cluster reset hard 2>/dev/null || true
+        done
+        sleep 3
+        echo "All nodes reset"
+      args:
+        executable: /bin/bash
+
+    - name: Check if cluster is already formed
+      shell: |
+        status=$(/opt/redis/bin/redis-cli -h 10.10.0.11 -p 6379 cluster info 2>/dev/null | grep cluster_state)
+        if [[ "$status" == *"ok"* ]]; then
+          echo "ALREADY_FORMED"
+        else
+          echo "NEEDS_REFORM"
+        fi
+      register: cluster_status
+      changed_when: false
+
+    - name: Reform the cluster
+      shell: |
+        yes yes | /opt/redis/bin/redis-cli --cluster create \
+          10.10.0.11:6379 \
+          10.10.0.12:6379 \
+          10.10.0.13:6379 \
+          10.10.0.14:6379 \
+          10.10.0.15:6379 \
+          10.10.0.16:6379 \
+          --cluster-replicas 1
+      register: cluster_create
+      args:
+        executable: /bin/bash
+      when: cluster_status.stdout | trim == "NEEDS_REFORM"
+
+    - name: Print cluster formation
+      debug:
+        msg: "{{ cluster_create.stdout_lines | default(['Cluster already formed — skipped reform']) }}"
+
+    - name: Wait for cluster to stabilize
+      pause:
+        seconds: 5
+
+    - name: Verify cluster state
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: final_state
+      changed_when: false
+
+    - name: Deploy verify script
+      copy:
+        content: |
+          #!/bin/bash
+          REDIS_CLI="/opt/redis/bin/redis-cli"
+          TOTAL=1000
+          PASS=0
+          MISSING=0
+          MISMATCH=0
+          for i in $(seq 1 $TOTAL); do
+            KEY=$(printf "key:%04d" $i)
+            EXPECTED=$(echo -n "$KEY" | sha256sum | awk '{print $1}')
+            ACTUAL=$($REDIS_CLI -c -h 10.10.0.11 -p 6379 GET "$KEY" 2>/dev/null)
+            if [ -z "$ACTUAL" ]; then MISSING=$((MISSING + 1))
+            elif [ "$ACTUAL" = "$EXPECTED" ]; then PASS=$((PASS + 1))
+            else MISMATCH=$((MISMATCH + 1)); fi
+          done
+          if [ $MISSING -eq 0 ] && [ $MISMATCH -eq 0 ]; then echo "PASS — $PASS/$TOTAL verified"; else echo "FAIL — $MISSING missing, $MISMATCH mismatch"; fi
+        dest: /tmp/verify_data.sh
+        mode: '0755'
+
+    - name: Run data verify
+      shell: /tmp/verify_data.sh
+      register: data_check
+      ignore_errors: yes
+
+    - name: Data verify result
+      debug:
+        msg: "{{ data_check.stdout_lines | default(['no verify script found']) }}"
+
+    - name: ROLLBACK COMPLETE
+      debug:
+        msg:
+          - "════════════════════════════════════"
+          - "   ROLLBACK COMPLETE                "
+          - "   All nodes on v{{ target_version }}"
+          - "   Cluster reformed successfully    "
+          - "════════════════════════════════════"

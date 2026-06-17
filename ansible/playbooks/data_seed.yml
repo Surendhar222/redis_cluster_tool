@@ -1,0 +1,64 @@
+---
+- name: Seed data into Redis Cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    seed_keys: 1000
+
+  tasks:
+    - name: Copy seed script to node
+      copy:
+        content: |
+          #!/bin/bash
+          set -e
+          REDIS_CLI="/opt/redis/bin/redis-cli"
+          TOTAL={{ seed_keys }}
+          SUCCESS=0
+          FAILED=0
+
+          echo "Seeding $TOTAL keys into Redis Cluster..."
+
+          for i in $(seq 1 $TOTAL); do
+            KEY=$(printf "key:%04d" $i)
+            VALUE=$(echo -n "$KEY" | sha256sum | awk '{print $1}')
+            
+            # Use -c for cluster mode
+            RESULT=$($REDIS_CLI -c -h 10.10.0.11 -p 6379 SET "$KEY" "$VALUE" 2>&1)
+            
+            if echo "$RESULT" | grep -q "OK"; then
+              SUCCESS=$((SUCCESS + 1))
+            else
+              FAILED=$((FAILED + 1))
+              echo "FAILED: $KEY -> $RESULT"
+            fi
+          done
+
+          echo ""
+          echo "=== Seed Summary ==="
+          echo "Total keys : $TOTAL"
+          echo "Inserted   : $SUCCESS"
+          echo "Failed     : $FAILED"
+          echo ""
+
+          # Show distribution across masters
+          echo "=== Key Distribution ==="
+          for ip in 10.10.0.11 10.10.0.12 10.10.0.13; do
+            COUNT=$($REDIS_CLI -h $ip -p 6379 dbsize 2>/dev/null || echo 0)
+            echo "  $ip:6379 -> $COUNT keys"
+          done
+        dest: /tmp/seed_data.sh
+        mode: '0755'
+
+    - name: Run seed script
+      shell: /tmp/seed_data.sh
+      register: seed_output
+
+    - name: Print seed results
+      debug:
+        msg: "{{ seed_output.stdout_lines }}"
+
+    - name: Save seed output
+      local_action:
+        module: copy
+        content: "{{ seed_output.stdout }}"
+        dest: "{{ playbook_dir }}/../../output/data_seed_output.txt"

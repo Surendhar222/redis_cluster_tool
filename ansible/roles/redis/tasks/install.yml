@@ -1,0 +1,68 @@
+---
+- name: Create required directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ redis_install_dir }}"
+    - "{{ redis_bin_dir }}"
+    - "{{ redis_conf_dir }}"
+    - "{{ redis_data_dir }}"
+    - "{{ redis_log_dir }}"
+    - "{{ redis_pid_dir }}"
+
+- name: Check if Redis {{ redis_version }} is already installed
+  stat:
+    path: "{{ redis_bin_dir }}/redis-server"
+  register: redis_binary
+
+- name: Check installed Redis version
+  command: "{{ redis_bin_dir }}/redis-server --version"
+  register: installed_version
+  when: redis_binary.stat.exists
+  changed_when: false
+
+- name: Set redis already installed fact
+  set_fact:
+    redis_already_installed: "{{ redis_binary.stat.exists and redis_version in (installed_version.stdout | default('')) }}"
+
+- name: Download Redis {{ redis_version }} source
+  get_url:
+    url: "{{ redis_download_url }}"
+    dest: "/tmp/redis-{{ redis_version }}.tar.gz"
+    mode: '0644'
+  when: not redis_already_installed
+
+- name: Extract Redis source
+  unarchive:
+    src: "/tmp/redis-{{ redis_version }}.tar.gz"
+    dest: "/tmp/"
+    remote_src: yes
+  when: not redis_already_installed
+
+- name: Compile Redis from source
+  make:
+    chdir: "/tmp/redis-{{ redis_version }}"
+  when: not redis_already_installed
+
+- name: Install Redis binaries
+  copy:
+    src: "/tmp/redis-{{ redis_version }}/src/{{ item }}"
+    dest: "{{ redis_bin_dir }}/{{ item }}"
+    mode: '0755'
+    remote_src: yes
+  loop:
+    - redis-server
+    - redis-cli
+    - redis-benchmark
+  when: not redis_already_installed
+
+- name: Verify Redis installation
+  command: "{{ redis_bin_dir }}/redis-server --version"
+  register: verify_output
+  changed_when: false
+
+- name: Print Redis version installed
+  debug:
+    msg: "✓ Redis installed: {{ verify_output.stdout }}"

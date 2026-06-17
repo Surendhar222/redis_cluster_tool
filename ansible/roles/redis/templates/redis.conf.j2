@@ -1,0 +1,33 @@
+# Redis Configuration - Managed by Ansible
+# Node: {{ inventory_hostname }}
+
+# Network
+bind {{ redis_bind }}
+port {{ redis_port }}
+protected-mode no
+
+# General
+daemonize no
+pidfile {{ redis_pid_dir }}/redis.pid
+loglevel notice
+logfile {{ redis_log_dir }}/redis.log
+
+# Data persistence
+dir {{ redis_data_dir }}
+appendonly {{ redis_appendonly }}
+appendfsync {{ redis_appendfsync }}
+
+# Memory
+maxmemory {{ redis_maxmemory }}
+maxmemory-policy {{ redis_maxmemory_policy }}
+
+# Cluster
+cluster-enabled {{ redis_cluster_enabled }}
+cluster-config-file {{ redis_conf_dir }}/{{ redis_cluster_config_file }}
+cluster-node-timeout {{ redis_cluster_node_timeout }}
+cluster-require-full-coverage {{ redis_cluster_require_full_coverage }}
+
+# Performance
+tcp-backlog 511
+timeout 0
+tcp-keepalive 300

@@ -1,0 +1,111 @@
+---
+- name: Scale in Redis Cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    remove_node_id: ""
+
+  tasks:
+    - name: "[Pre-flight] Check cluster is healthy"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_info
+      changed_when: false
+
+    - name: "[Pre-flight] Fail if cluster not ok"
+      fail:
+        msg: "Cluster is not healthy. Cannot scale in."
+      when: "'cluster_state:ok' not in cluster_info.stdout"
+
+    - name: "[Pre-flight] Fail if no node ID given"
+      fail:
+        msg: "Must specify remove_node_id"
+      when: remove_node_id == ""
+
+    - name: "[Pre-flight] Get current nodes"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster nodes
+      register: current_nodes
+      changed_when: false
+
+    - name: "[Pre-flight] Print current topology"
+      debug:
+        msg: "{{ current_nodes.stdout_lines }}"
+
+    - name: "Migrate all slots off the target node"
+      shell: |
+        NODE_ID="{{ remove_node_id }}"
+
+        # Find IP of node to remove
+        TARGET_IP=$(/opt/redis/bin/redis-cli -p 6379 cluster nodes \
+          | grep "^$NODE_ID" | awk '{print $2}' | cut -d@ -f1 | cut -d: -f1)
+
+        if [ -z "$TARGET_IP" ]; then
+          echo "ERROR: Node ID $NODE_ID not found in cluster"
+          exit 1
+        fi
+
+        echo "Migrating slots off node: $TARGET_IP ($NODE_ID)"
+
+        # Reshard all slots to other masters
+        /opt/redis/bin/redis-cli --cluster reshard \
+          10.10.0.11:6379 \
+          --cluster-from $NODE_ID \
+          --cluster-to $(/opt/redis/bin/redis-cli -p 6379 cluster nodes \
+            | grep master | grep -v "$NODE_ID" | head -1 | awk '{print $1}') \
+          --cluster-slots 16384 \
+          --cluster-yes
+
+        echo "Slot migration complete"
+      register: reshard_result
+      args:
+        executable: /bin/bash
+
+    - name: "Print reshard result"
+      debug:
+        msg: "{{ reshard_result.stdout_lines }}"
+
+    - name: "Remove node from cluster"
+      shell: |
+        NODE_ID="{{ remove_node_id }}"
+        TARGET_ADDR=$(/opt/redis/bin/redis-cli -p 6379 cluster nodes \
+          | grep "^$NODE_ID" | awk '{print $2}' | cut -d@ -f1)
+
+        echo "Removing node: $TARGET_ADDR ($NODE_ID)"
+
+        /opt/redis/bin/redis-cli --cluster del-node \
+          10.10.0.11:6379 $NODE_ID
+
+        echo "Node removed from cluster"
+      register: remove_result
+      args:
+        executable: /bin/bash
+
+    - name: "Print remove result"
+      debug:
+        msg: "{{ remove_result.stdout_lines }}"
+
+    - name: "Rebalance remaining slots"
+      shell: |
+        /opt/redis/bin/redis-cli --cluster rebalance \
+          10.10.0.11:6379
+      register: rebalance_result
+      args:
+        executable: /bin/bash
+      ignore_errors: yes
+
+    - name: "Verify cluster after scale in"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: final_info
+      changed_when: false
+
+    - name: "Print final cluster state"
+      debug:
+        msg: "{{ final_info.stdout_lines }}"
+
+    - name: "SCALE IN COMPLETE"
+      debug:
+        msg:
+          - "════════════════════════════════════"
+          - "   SCALE IN COMPLETE                "
+          - "   Node removed from cluster        "
+          - "   Slots rebalanced                 "
+          - "════════════════════════════════════"

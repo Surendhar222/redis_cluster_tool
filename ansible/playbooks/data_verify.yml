@@ -1,0 +1,70 @@
+---
+- name: Verify data integrity in Redis Cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    seed_keys: 1000
+
+  tasks:
+    - name: Copy verify script to node
+      copy:
+        content: |
+          #!/bin/bash
+          REDIS_CLI="/opt/redis/bin/redis-cli"
+          TOTAL={{ seed_keys }}
+          PASS=0
+          MISSING=0
+          MISMATCH=0
+
+          echo "Verifying $TOTAL keys in Redis Cluster..."
+
+          for i in $(seq 1 $TOTAL); do
+            KEY=$(printf "key:%04d" $i)
+            EXPECTED=$(echo -n "$KEY" | sha256sum | awk '{print $1}')
+
+            # Read from cluster
+            ACTUAL=$($REDIS_CLI -c -h 10.10.0.11 -p 6379 GET "$KEY" 2>/dev/null)
+
+            if [ -z "$ACTUAL" ]; then
+              MISSING=$((MISSING + 1))
+            elif [ "$ACTUAL" = "$EXPECTED" ]; then
+              PASS=$((PASS + 1))
+            else
+              MISMATCH=$((MISMATCH + 1))
+              echo "MISMATCH: $KEY expected=$EXPECTED got=$ACTUAL"
+            fi
+          done
+
+          echo ""
+          echo "=== Verification Result ==="
+          if [ $MISSING -eq 0 ] && [ $MISMATCH -eq 0 ]; then
+            echo "PASS — $PASS/$TOTAL keys verified"
+          else
+            echo "FAIL — $MISSING keys missing, $MISMATCH values mismatched"
+          fi
+          echo ""
+          echo "Total   : $TOTAL"
+          echo "Passed  : $PASS"
+          echo "Missing : $MISSING"
+          echo "Mismatch: $MISMATCH"
+        dest: /tmp/verify_data.sh
+        mode: '0755'
+
+    - name: Run verify script
+      shell: /tmp/verify_data.sh
+      register: verify_output
+
+    - name: Print verify results
+      debug:
+        msg: "{{ verify_output.stdout_lines }}"
+
+    - name: Check verification passed
+      fail:
+        msg: "Data verification FAILED! Check output above."
+      when: "'FAIL' in verify_output.stdout"
+
+    - name: Save verify output
+      local_action:
+        module: copy
+        content: "{{ verify_output.stdout }}"
+        dest: "{{ playbook_dir }}/../../output/data_seed_output.txt"

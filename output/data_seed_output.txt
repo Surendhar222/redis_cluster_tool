@@ -1,0 +1,9 @@
+Verifying 1000 keys in Redis Cluster...
+
+=== Verification Result ===
+PASS — 1000/1000 keys verified
+
+Total   : 1000
+Passed  : 1000
+Missing : 0
+Mismatch: 0

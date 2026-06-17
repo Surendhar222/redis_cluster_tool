@@ -1,0 +1,13 @@
+[Unit]
+Description=Redis Cluster Node
+After=network.target
+
+[Service]
+Type=forking
+ExecStart={{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf --daemonize yes --pidfile {{ redis_pid_dir }}/redis.pid
+ExecStop=/bin/kill -s QUIT $MAINPID
+PIDFile={{ redis_pid_dir }}/redis.pid
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

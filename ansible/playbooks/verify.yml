@@ -1,0 +1,99 @@
+---
+- name: Full cluster verification
+  hosts: redis-node-1
+  gather_facts: no
+
+  tasks:
+    - name: "[1/5] Data integrity check"
+      shell: /tmp/verify_data.sh
+      register: data_check
+      ignore_errors: yes
+      args:
+        executable: /bin/bash
+
+    - name: Print data check result
+      debug:
+        msg: "{{ data_check.stdout_lines | default(['verify script not found']) }}"
+
+    - name: "[2/5] Version consistency check"
+      shell: |
+        VERSIONS=$(/opt/redis/bin/redis-cli -p 6379 cluster nodes | awk '{print $2}' | cut -d@ -f1 | cut -d: -f1 | while read ip; do
+          /opt/redis/bin/redis-cli -h $ip -p 6379 info server | grep redis_version | cut -d: -f2 | tr -d '[:space:]'
+        done | sort -u | wc -l)
+        if [ "$VERSIONS" -eq 1 ]; then
+          echo "PASS — all nodes on same version"
+        else
+          echo "FAIL — nodes on different versions"
+        fi
+      register: version_check
+      args:
+        executable: /bin/bash
+
+    - name: Print version check
+      debug:
+        msg: "{{ version_check.stdout }}"
+
+    - name: "[3/5] Topology health check"
+      shell: |
+        SLOTS=$(/opt/redis/bin/redis-cli -p 6379 cluster info | grep cluster_slots_assigned | cut -d: -f2 | tr -d '[:space:]')
+        if [ "$SLOTS" -eq 16384 ]; then
+          echo "PASS — all 16384 slots assigned"
+        else
+          echo "FAIL — only $SLOTS slots assigned"
+        fi
+      register: topology_check
+      args:
+        executable: /bin/bash
+
+    - name: Print topology check
+      debug:
+        msg: "{{ topology_check.stdout }}"
+
+    - name: "[4/5] Cluster state check"
+      shell: |
+        STATE=$(/opt/redis/bin/redis-cli -p 6379 cluster info | grep cluster_state | cut -d: -f2 | tr -d '[:space:]')
+        if [ "$STATE" = "ok" ]; then
+          echo "PASS — cluster_state:ok"
+        else
+          echo "FAIL — cluster_state:$STATE"
+        fi
+      register: state_check
+      args:
+        executable: /bin/bash
+
+    - name: Print state check
+      debug:
+        msg: "{{ state_check.stdout }}"
+
+    - name: "[5/5] Replication lag check"
+      shell: |
+        FAIL=0
+        /opt/redis/bin/redis-cli -p 6379 cluster nodes | grep slave | awk '{print $2}' | cut -d@ -f1 | cut -d: -f1 | while read ip; do
+          STATUS=$(/opt/redis/bin/redis-cli -h $ip -p 6379 info replication | grep master_link_status | cut -d: -f2 | tr -d '[:space:]')
+          if [ "$STATUS" != "up" ]; then
+            echo "FAIL — $ip replication lag: $STATUS"
+            FAIL=1
+          else
+            echo "PASS — $ip master_link_status:up"
+          fi
+        done
+      register: replication_check
+      args:
+        executable: /bin/bash
+
+    - name: Print replication check
+      debug:
+        msg: "{{ replication_check.stdout_lines }}"
+
+    - name: Final verification summary
+      debug:
+        msg:
+          - "════════════════════════════════"
+          - "   FULL VERIFICATION SUMMARY    "
+          - "════════════════════════════════"
+          - "Data Integrity  : {{ 'PASS' if 'PASS' in data_check.stdout else 'SKIP/FAIL' }}"
+          - "Version Match   : {{ version_check.stdout }}"
+          - "Topology Health : {{ topology_check.stdout }}"
+          - "Cluster State   : {{ state_check.stdout }}"
+          - "Replication     : {{ replication_check.stdout_lines }}"
+          - "════════════════════════════════"

@@ -1,0 +1,9 @@
+---
+- name: Include install tasks
+  import_tasks: install.yml
+
+- name: Include configure tasks
+  import_tasks: configure.yml
+
+- name: Include service tasks
+  import_tasks: service.yml

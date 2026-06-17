@@ -1,0 +1,39 @@
+---
+- name: Create Redis systemd service file
+  template:
+    src: redis.service.j2
+    dest: /etc/systemd/system/redis.service
+    mode: '0644'
+  notify: restart redis
+
+- name: Clean stale pid and cluster config files
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ redis_pid_dir }}/redis.pid"
+    - "{{ redis_conf_dir }}/nodes.conf"
+
+- name: Enable and start Redis service
+  shell: |
+    {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf --daemonize yes \
+      --pidfile {{ redis_pid_dir }}/redis.pid \
+      --logfile {{ redis_log_dir }}/redis.log
+  args:
+    executable: /bin/bash
+
+- name: Wait for Redis to start
+  wait_for:
+    port: "{{ redis_port }}"
+    host: "127.0.0.1"
+    delay: 2
+    timeout: 30
+
+- name: Verify Redis is running
+  command: "{{ redis_bin_dir }}/redis-cli -p {{ redis_port }} ping"
+  register: redis_ping
+  changed_when: false
+
+- name: Print Redis status
+  debug:
+    msg: "✓ Redis is running on port {{ redis_port }}: {{ redis_ping.stdout }}"

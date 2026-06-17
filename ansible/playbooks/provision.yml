@@ -1,0 +1,72 @@
+---
+- name: Provision Redis on all nodes
+  hosts: redis_nodes
+  gather_facts: yes
+  vars:
+    redis_version: "{{ target_version | default('7.0.15') }}"
+  roles:
+    - redis
+
+- name: Form Redis Cluster
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    redis_version: "{{ target_version | default('7.0.15') }}"
+  tasks:
+    - name: Wait for all Redis nodes to be ready
+      wait_for:
+        host: "{{ item }}"
+        port: 6379
+        timeout: 60
+      loop:
+        - 10.10.0.11
+        - 10.10.0.12
+        - 10.10.0.13
+        - 10.10.0.14
+        - 10.10.0.15
+        - 10.10.0.16
+
+    - name: Check if cluster already formed
+      command: "/opt/redis/bin/redis-cli -p 6379 cluster info"
+      register: cluster_info
+      changed_when: false
+
+    - name: Set cluster formed fact
+      set_fact:
+        cluster_already_formed: "{{ 'cluster_known_nodes:6' in cluster_info.stdout }}"
+
+    - name: Form the Redis Cluster
+      shell: |
+        yes yes | /opt/redis/bin/redis-cli --cluster create \
+          10.10.0.11:6379 \
+          10.10.0.12:6379 \
+          10.10.0.13:6379 \
+          10.10.0.14:6379 \
+          10.10.0.15:6379 \
+          10.10.0.16:6379 \
+          --cluster-replicas 1
+      register: cluster_create
+      when: not cluster_already_formed
+
+    - name: Print cluster formation output
+      debug:
+        msg: "{{ cluster_create.stdout_lines }}"
+      when: not cluster_already_formed
+
+    - name: Cluster already formed
+      debug:
+        msg: "✓ Cluster already formed — skipping"
+      when: cluster_already_formed
+
+    - name: Wait for cluster to stabilize
+      pause:
+        seconds: 5
+
+    - name: Verify cluster state
+      command: "/opt/redis/bin/redis-cli -p 6379 cluster info"
+      register: final_cluster_info
+      changed_when: false
+
+    - name: Print final cluster info
+      debug:
+        msg: "{{ final_cluster_info.stdout_lines }}"

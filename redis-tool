@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+
+import subprocess
+import sys
+import os
+import argparse
+import json
+from datetime import datetime
+
+# ─────────────────────────────────────────
+# PATHS
+# ─────────────────────────────────────────
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ANSIBLE_DIR = os.path.join(SCRIPT_DIR, "ansible")
+INFRA_DIR = os.path.join(SCRIPT_DIR, "infra")
+OUTPUT_DIR = os.path.join(SCRIPT_DIR, "output")
+LOGS_DIR = os.path.join(SCRIPT_DIR, "logs")
+SSH_KEY = os.path.join(INFRA_DIR, "redis_cluster_key")
+
+NODES = [
+    {"name": "redis-node-1", "ip": "10.10.0.11", "port": 6379, "ssh_port": 2221},
+    {"name": "redis-node-2", "ip": "10.10.0.12", "port": 6379, "ssh_port": 2222},
+    {"name": "redis-node-3", "ip": "10.10.0.13", "port": 6379, "ssh_port": 2223},
+    {"name": "redis-node-4", "ip": "10.10.0.14", "port": 6379, "ssh_port": 2224},
+    {"name": "redis-node-5", "ip": "10.10.0.15", "port": 6379, "ssh_port": 2225},
+    {"name": "redis-node-6", "ip": "10.10.0.16", "port": 6379, "ssh_port": 2226},
+]
+
+class C:
+    GREEN  = "\033[92m"
+    RED    = "\033[91m"
+    YELLOW = "\033[93m"
+    BLUE   = "\033[94m"
+    CYAN   = "\033[96m"
+    BOLD   = "\033[1m"
+    RESET  = "\033[0m"
+
+def ok(msg):   print(f"{C.GREEN}✓{C.RESET} {msg}")
+def err(msg):  print(f"{C.RED}✗{C.RESET} {msg}")
+def info(msg): print(f"{C.CYAN}→{C.RESET} {msg}")
+def warn(msg): print(f"{C.YELLOW}⚠{C.RESET} {msg}")
+def bold(msg): print(f"{C.BOLD}{msg}{C.RESET}")
+
+def log_to_file(command, data):
+    os.makedirs(LOGS_DIR, exist_ok=True)
+    log_file = os.path.join(LOGS_DIR,
+        f"{command}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+    with open(log_file, "w") as f:
+        json.dump({
+            "command": command,
+            "timestamp": datetime.now().isoformat(),
+            "data": data
+        }, f, indent=2)
+
+# ─────────────────────────────────────────
+# PREREQUISITE CHECK
+# ─────────────────────────────────────────
+def check_prerequisites():
+    bold("\n=== Checking Prerequisites ===\n")
+
+    checks = []
+
+    # Container runtime
+    runtime = None
+    for rt in ["podman", "docker"]:
+        try:
+            result = subprocess.run([rt, "--version"], capture_output=True, text=True)
+            if result.returncode == 0:
+                version = result.stdout.strip().split("\n")[0]
+                checks.append(("found", rt, version))
+                runtime = rt
+                break
+        except FileNotFoundError:
+            continue
+    if not runtime:
+        checks.append(("missing", "container runtime (Podman or Docker)",
+                        "Install Podman: https://podman.io/docs/installation  |  Docker: https://docs.docker.com/engine/install/"))
+
+    # Ansible
+    try:
+        result = subprocess.run(["ansible", "--version"], capture_output=True, text=True)
+        if result.returncode == 0:
+            version = result.stdout.strip().split("\n")[0]
+            checks.append(("found", "ansible", version))
+        else:
+            raise FileNotFoundError
+    except FileNotFoundError:
+        checks.append(("missing", "ansible", "Install: pip install ansible"))
+
+    # ansible-playbook
+    try:
+        result = subprocess.run(["ansible-playbook", "--version"], capture_output=True, text=True)
+        if result.returncode == 0:
+            version = result.stdout.strip().split("\n")[0]
+            checks.append(("found", "ansible-playbook", version))
+        else:
+            raise FileNotFoundError
+    except FileNotFoundError:
+        checks.append(("missing", "ansible-playbook", "Included with ansible package"))
+
+    # Python
+    try:
+        result = subprocess.run(["python3", "--version"], capture_output=True, text=True)
+        if result.returncode == 0:
+            checks.append(("found", "python3", result.stdout.strip() or result.stderr.strip()))
+        else:
+            raise FileNotFoundError
+    except FileNotFoundError:
+        checks.append(("missing", "python3", "Install: https://www.python.org/downloads/"))
+
+    # Print results
+    found_items = [(name, ver) for status, name, ver in checks if status == "found"]
+    missing_items = [(name, hint) for status, name, hint in checks if status == "missing"]
+
+    if found_items:
+        bold("Installed:")
+        for name, ver in found_items:
+            ok(f"{name}: {ver}")
+
+    if missing_items:
+        print()
+        bold("Missing:")
+        for name, hint in missing_items:
+            err(f"{name}")
+            print(f"  → {hint}")
+
+        print()
+        try:
+            answer = input(f"{C.YELLOW}Missing dependencies detected. Do you want to continue anyway? [y/N]: {C.RESET}").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = "n"
+
+        if answer not in ("y", "yes"):
+            print(f"\n{C.RED}Aborted. Please install missing dependencies and retry.{C.RESET}")
+            sys.exit(1)
+        else:
+            warn("Continuing with missing dependencies — errors may occur.\n")
+    else:
+        print(f"\n{C.GREEN}All prerequisites satisfied. Proceeding...{C.RESET}\n")
+
+    return runtime
+
+# ─────────────────────────────────────────
+# SSH HELPER
+# ─────────────────────────────────────────
+def ssh_cmd(node, command):
+    cmd = [
+        "ssh", "-i", SSH_KEY,
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "LogLevel=ERROR",
+        "-p", str(node["ssh_port"]),
+        "root@localhost", command
+    ]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+def redis_cli(node, command):
+    return ssh_cmd(node,
+        f"/opt/redis/bin/redis-cli -p {node['port']} {command}")
+
+# ─────────────────────────────────────────
+# ANSIBLE HELPER
+# ─────────────────────────────────────────
+def run_playbook(playbook, extra_vars=None, verbose=False):
+    cmd = ["ansible-playbook", f"playbooks/{playbook}"]
+    if extra_vars:
+        for k, v in extra_vars.items():
+            cmd += ["-e", f"{k}={v}"]
+    if verbose:
+        cmd += ["-v"]
+    info(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, cwd=ANSIBLE_DIR)
+    return result.returncode == 0
+
+# ─────────────────────────────────────────
+# PROVISION
+# ─────────────────────────────────────────
+def cmd_provision(args):
+    bold("\n=== Provisioning Redis Cluster ===\n")
+    info(f"Version  : {args.version}")
+    info(f"Masters  : {args.masters}")
+    info(f"Replicas : {args.replicas_per_master} per master")
+    print()
+
+    success = run_playbook("provision.yml", {
+        "target_version": args.version,
+        "redis_masters_count": args.masters,
+        "redis_replicas_per_master": args.replicas_per_master
+    }, verbose=False)
+
+    if success:
+        ok("Provisioning complete!")
+        print()
+        cmd_status(args)
+        log_to_file("provision", {"version": args.version, "status": "success"})
+    else:
+        err("Provisioning failed!")
+        log_to_file("provision", {"version": args.version, "status": "failed"})
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# STATUS
+# ─────────────────────────────────────────
+def cmd_status(args):
+    bold("\n=== Redis Cluster Status ===\n")
+
+    result = redis_cli(NODES[0], "cluster info")
+    if result.returncode != 0:
+        err("Cannot connect to cluster!")
+        sys.exit(1)
+
+    cluster_info = {}
+    for line in result.stdout.strip().split("\n"):
+        if ":" in line:
+            k, v = line.strip().split(":", 1)
+            cluster_info[k] = v.strip()
+
+    state = cluster_info.get("cluster_state", "unknown")
+    state_color = C.GREEN if state == "ok" else C.RED
+    print(f"Cluster State: {state_color}{C.BOLD}{state}{C.RESET}\n")
+
+    nodes_result = redis_cli(NODES[0], "cluster nodes")
+    if nodes_result.returncode != 0:
+        err("Cannot get cluster nodes!")
+        sys.exit(1)
+
+    masters = []
+    replicas = []
+    node_map = {}
+
+    for line in nodes_result.stdout.strip().split("\n"):
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+        node_id = parts[0]
+        addr = parts[1].split("@")[0]
+        node_map[node_id] = addr
+
+    for line in nodes_result.stdout.strip().split("\n"):
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+
+        node_id   = parts[0]
+        addr      = parts[1].split("@")[0]
+        flags     = parts[2]
+        master_id = parts[3]
+        ip        = addr.rsplit(":", 1)[0]
+        slots     = " ".join(parts[8:]) if len(parts) > 8 else ""
+
+        ssh_node = next((n for n in NODES if n["ip"] == ip), None)
+
+        version = "unknown"
+        if ssh_node:
+            ver_result = redis_cli(ssh_node, "info server")
+            if ver_result.returncode == 0:
+                for vline in ver_result.stdout.split("\n"):
+                    if vline.startswith("redis_version:"):
+                        version = vline.split(":")[1].strip()
+                        break
+
+        mem = "unknown"
+        if ssh_node:
+            mem_result = redis_cli(ssh_node, "info memory")
+            if mem_result.returncode == 0:
+                for mline in mem_result.stdout.split("\n"):
+                    if mline.startswith("used_memory_human:"):
+                        mem = mline.split(":")[1].strip()
+                        break
+
+        if "master" in flags and "slave" not in flags:
+            keys = "0"
+            if ssh_node:
+                keys_result = redis_cli(ssh_node, "dbsize")
+                if keys_result.returncode == 0:
+                    keys = keys_result.stdout.strip()
+            masters.append({
+                "addr": addr, "version": version,
+                "slots": slots, "keys": keys, "mem": mem
+            })
+        elif "slave" in flags or "replica" in flags:
+            master_addr = node_map.get(master_id, "unknown")
+            replicas.append({
+                "addr": addr, "version": version,
+                "master": master_addr, "mem": mem
+            })
+
+    print(f"{C.BOLD}MASTERS{C.RESET}")
+    for m in masters:
+        print(f"  {C.GREEN}{m['addr']}{C.RESET} "
+              f"[master] v{m['version']} "
+              f"slots: {m['slots']} "
+              f"keys: {m['keys']} "
+              f"mem: {m['mem']}")
+
+    print(f"\n{C.BOLD}REPLICAS{C.RESET}")
+    for r in replicas:
+        print(f"  {C.CYAN}{r['addr']}{C.RESET} "
+              f"[replica] v{r['version']} "
+              f"replicating: {r['master']} "
+              f"mem: {r['mem']}")
+    print()
+
+    log_to_file("status", {
+        "cluster_state": state,
+        "masters": masters,
+        "replicas": replicas
+    })
+
+# ─────────────────────────────────────────
+# DATA SEED
+# ─────────────────────────────────────────
+def cmd_data_seed(args):
+    bold(f"\n=== Seeding {args.keys} keys into cluster ===\n")
+    success = run_playbook("data_seed.yml",
+        {"seed_keys": args.keys}, verbose=False)
+    if success:
+        ok(f"Data seeding complete!")
+        log_to_file("data_seed", {"keys": args.keys, "status": "success"})
+    else:
+        err("Data seeding failed!")
+        log_to_file("data_seed", {"keys": args.keys, "status": "failed"})
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# DATA VERIFY
+# ─────────────────────────────────────────
+def cmd_data_verify(args):
+    bold("\n=== Verifying Data Integrity ===\n")
+    success = run_playbook("data_verify.yml", verbose=False)
+    if success:
+        ok("Data verification complete!")
+        log_to_file("data_verify", {"status": "success"})
+    else:
+        err("Data verification failed!")
+        log_to_file("data_verify", {"status": "failed"})
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# UPGRADE
+# ─────────────────────────────────────────
+def cmd_upgrade(args):
+    bold(f"\n=== Rolling Upgrade to Redis {args.target_version} ===\n")
+    info(f"Strategy : {args.strategy}")
+    info(f"Target   : {args.target_version}")
+    print()
+
+    info("Pre-flight: checking current version...")
+    result = redis_cli(NODES[0], "info server")
+    current_version = "unknown"
+    if result.returncode == 0:
+        for line in result.stdout.split("\n"):
+            if line.startswith("redis_version:"):
+                current_version = line.split(":")[1].strip()
+                break
+
+    if current_version == args.target_version:
+        warn(f"All nodes already on v{args.target_version} — nothing to do!")
+        sys.exit(0)
+
+    ok(f"Current version: v{current_version}")
+    ok(f"Target version : v{args.target_version}")
+    print()
+
+    success = run_playbook("upgrade.yml", {
+        "target_version": args.target_version,
+        "upgrade_strategy": args.strategy
+    }, verbose=False)
+
+    if success:
+        ok(f"Upgrade to {args.target_version} complete!")
+        print()
+        cmd_status(args)
+        log_to_file("upgrade", {
+            "from_version": current_version,
+            "target_version": args.target_version,
+            "status": "success"
+        })
+    else:
+        err("Upgrade failed! Cluster left in current state.")
+        err("Check output above for which node and step failed.")
+        log_to_file("upgrade", {
+            "target_version": args.target_version,
+            "status": "failed"
+        })
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# ROLLBACK (Stretch Goal S3)
+# ─────────────────────────────────────────
+def cmd_rollback(args):
+    bold(f"\n=== Rolling Back to Redis {args.target_version} ===\n")
+    warn(f"This will reinstall Redis {args.target_version} on all nodes")
+    warn("Data will be preserved")
+    print()
+
+    info("Checking current versions...")
+    result = redis_cli(NODES[0], "info server")
+    current_version = "unknown"
+    if result.returncode == 0:
+        for line in result.stdout.split("\n"):
+            if line.startswith("redis_version:"):
+                current_version = line.split(":")[1].strip()
+                break
+
+    info(f"Current version : v{current_version}")
+    info(f"Rollback target : v{args.target_version}")
+    print()
+
+    success = run_playbook("rollback.yml", {
+        "target_version": args.target_version
+    }, verbose=False)
+
+    if success:
+        ok(f"Rollback to {args.target_version} complete!")
+        print()
+        cmd_status(args)
+        log_to_file("rollback", {
+            "from_version": current_version,
+            "target_version": args.target_version,
+            "status": "success"
+        })
+    else:
+        err("Rollback failed!")
+        log_to_file("rollback", {
+            "target_version": args.target_version,
+            "status": "failed"
+        })
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# SCALE OUT (Stretch Goal S1)
+# ─────────────────────────────────────────
+def cmd_scale(args):
+    if args.add_nodes:
+        bold(f"\n=== Scaling Out: Adding {args.add_nodes} master+replica pairs ===\n")
+        success = run_playbook("scale_out.yml", {
+            "add_nodes": args.add_nodes
+        }, verbose=False)
+        if success:
+            ok("Scale out complete!")
+            print()
+            cmd_status(args)
+            log_to_file("scale_out", {
+                "add_nodes": args.add_nodes,
+                "status": "success"
+            })
+        else:
+            err("Scale out failed!")
+            log_to_file("scale_out", {
+                "add_nodes": args.add_nodes,
+                "status": "failed"
+            })
+            sys.exit(1)
+
+    elif args.remove_node:
+        bold(f"\n=== Scaling In: Removing node {args.remove_node} ===\n")
+        success = run_playbook("scale_in.yml", {
+            "remove_node_id": args.remove_node
+        }, verbose=False)
+        if success:
+            ok("Scale in complete!")
+            print()
+            cmd_status(args)
+            log_to_file("scale_in", {
+                "remove_node": args.remove_node,
+                "status": "success"
+            })
+        else:
+            err("Scale in failed!")
+            log_to_file("scale_in", {
+                "remove_node": args.remove_node,
+                "status": "failed"
+            })
+            sys.exit(1)
+    else:
+        err("Specify --add-nodes or --remove-node")
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# FULL VERIFY
+# ─────────────────────────────────────────
+def cmd_verify_full(args):
+    bold("\n=== Full Cluster Verification ===\n")
+    success = run_playbook("verify.yml", verbose=False)
+    if success:
+        ok("Full verification passed!")
+        log_to_file("verify_full", {"status": "success"})
+    else:
+        err("Full verification failed!")
+        log_to_file("verify_full", {"status": "failed"})
+        sys.exit(1)
+
+# ─────────────────────────────────────────
+# MAIN
+# ─────────────────────────────────────────
+def main():
+    os.environ["LANG"] = "C.UTF-8"
+    os.environ["LC_ALL"] = "C.UTF-8"
+
+    parser = argparse.ArgumentParser(
+        prog="redis-tool",
+        description="Redis Cluster Lifecycle Management Tool",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  ./redis-tool provision --version 7.0.15 --masters 3 --replicas-per-master 1
+  ./redis-tool status
+  ./redis-tool data seed --keys 1000
+  ./redis-tool data verify
+  ./redis-tool upgrade --target-version 7.2.6 --strategy rolling
+  ./redis-tool rollback --target-version 7.0.15
+  ./redis-tool scale --add-nodes 2
+  ./redis-tool scale --remove-node <node-id>
+  ./redis-tool verify --full
+        """
+    )
+
+    subparsers = parser.add_subparsers(dest="command")
+
+    # provision
+    p = subparsers.add_parser("provision")
+    p.add_argument("--version", default="7.0.15")
+    p.add_argument("--masters", type=int, default=3)
+    p.add_argument("--replicas-per-master", type=int, default=1)
+
+    # status
+    subparsers.add_parser("status")
+
+    # data
+    p_data = subparsers.add_parser("data")
+    data_sub = p_data.add_subparsers(dest="data_command")
+    p_seed = data_sub.add_parser("seed")
+    p_seed.add_argument("--keys", type=int, default=1000)
+    data_sub.add_parser("verify")
+
+    # upgrade
+    p = subparsers.add_parser("upgrade")
+    p.add_argument("--target-version", required=True)
+    p.add_argument("--strategy", default="rolling")
+
+    # rollback (S3)
+    p = subparsers.add_parser("rollback")
+    p.add_argument("--target-version", required=True,
+        help="Version to rollback to (e.g. 7.0.15)")
+
+    # scale (S1 + S2)
+    p = subparsers.add_parser("scale")
+    p.add_argument("--add-nodes", type=int,
+        help="Number of master+replica pairs to add")
+    p.add_argument("--remove-node",
+        help="Node ID to remove from cluster")
+
+    # verify
+    p = subparsers.add_parser("verify")
+    p.add_argument("--full", action="store_true")
+
+    args = parser.parse_args()
+    check_prerequisites()
+
+    if args.command == "provision":
+        cmd_provision(args)
+    elif args.command == "status":
+        cmd_status(args)
+    elif args.command == "data":
+        if args.data_command == "seed":
+            cmd_data_seed(args)
+        elif args.data_command == "verify":
+            cmd_data_verify(args)
+        else:
+            p_data.print_help()
+    elif args.command == "upgrade":
+        cmd_upgrade(args)
+    elif args.command == "rollback":
+        cmd_rollback(args)
+    elif args.command == "scale":
+        cmd_scale(args)
+    elif args.command == "verify":
+        cmd_verify_full(args)
+    else:
+        parser.print_help()
+
+if __name__ == "__main__":
+    main()

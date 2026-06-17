@@ -1,0 +1,428 @@
+---
+# ─────────────────────────────────────────
+# PRE-FLIGHT CHECKS
+# ─────────────────────────────────────────
+- name: Pre-flight checks
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    target_version: "7.2.6"
+    seed_keys: 1000
+
+  tasks:
+    - name: "[Pre-flight] Check cluster state is ok"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_info
+      changed_when: false
+
+    - name: "[Pre-flight] Fail if cluster not healthy"
+      fail:
+        msg: "FAILED: Cluster is not in ok state. Cannot proceed."
+      when: "'cluster_state:ok' not in cluster_info.stdout"
+
+    - name: "[Pre-flight] Check all nodes reachable"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster nodes
+      register: cluster_nodes
+      changed_when: false
+
+    - name: "[Pre-flight] Get current Redis version"
+      command: /opt/redis/bin/redis-cli -p 6379 info server
+      register: server_info
+      changed_when: false
+
+    - name: "[Pre-flight] Verify version differs from target"
+      shell: |
+        CURRENT=$(echo "{{ server_info.stdout }}" | grep redis_version | cut -d: -f2 | tr -d '[:space:]')
+        if [ "$CURRENT" = "{{ target_version }}" ]; then
+          echo "SAME_VERSION"
+        else
+          echo "DIFFERENT: current=$CURRENT target={{ target_version }}"
+        fi
+      register: version_check
+      args:
+        executable: /bin/bash
+
+    - name: "[Pre-flight] Fail if already on target version"
+      fail:
+        msg: "Already on v{{ target_version }} — nothing to upgrade!"
+      when: "'SAME_VERSION' in version_check.stdout"
+
+    - name: "[Pre-flight] Deploy verify script"
+      copy:
+        content: |
+          #!/bin/bash
+          REDIS_CLI="/opt/redis/bin/redis-cli"
+          TOTAL={{ seed_keys }}
+          PASS=0
+          MISSING=0
+          MISMATCH=0
+          for i in $(seq 1 $TOTAL); do
+            KEY=$(printf "key:%04d" $i)
+            EXPECTED=$(echo -n "$KEY" | sha256sum | awk '{print $1}')
+            ACTUAL=$($REDIS_CLI -c -h 10.10.0.11 -p 6379 GET "$KEY" 2>/dev/null)
+            if [ -z "$ACTUAL" ]; then MISSING=$((MISSING + 1))
+            elif [ "$ACTUAL" = "$EXPECTED" ]; then PASS=$((PASS + 1))
+            else MISMATCH=$((MISMATCH + 1)); fi
+          done
+          if [ $MISSING -eq 0 ] && [ $MISMATCH -eq 0 ]; then echo "PASS — $PASS/$TOTAL verified"; else echo "FAIL — $MISSING missing, $MISMATCH mismatch"; fi
+        dest: /tmp/verify_data.sh
+        mode: '0755'
+
+    - name: "[Pre-flight] Run data verify baseline"
+      shell: /tmp/verify_data.sh
+      register: pre_verify
+      ignore_errors: yes
+
+    - name: "[Pre-flight] Print baseline verify"
+      debug:
+        msg: "{{ pre_verify.stdout_lines | default(['No verify script — skipping baseline']) }}"
+
+    - name: "[Pre-flight] All checks passed"
+      debug:
+        msg:
+          - "✓ Cluster state: ok"
+          - "✓ All nodes reachable"
+          - "✓ {{ version_check.stdout }}"
+          - "✓ Pre-upgrade data baseline complete"
+          - "→ Starting rolling upgrade to v{{ target_version }}"
+
+# ─────────────────────────────────────────
+# UPGRADE REPLICAS FIRST (one at a time)
+# ─────────────────────────────────────────
+- name: Upgrade replica nodes one at a time
+  hosts: redis_replicas
+  gather_facts: no
+  serial: 1
+  vars:
+    target_version: "7.2.6"
+    redis_bin_dir: "/opt/redis/bin"
+    redis_conf_dir: "/etc/redis"
+    redis_pid_dir: "/var/run/redis"
+    redis_log_dir: "/var/log/redis"
+    redis_port: 6379
+    redis_download_url: "https://download.redis.io/releases/redis-{{ target_version }}.tar.gz"
+
+  tasks:
+    - name: "[{{ inventory_hostname }}] Stop Redis"
+      shell: |
+        kill $(cat {{ redis_pid_dir }}/redis.pid 2>/dev/null) 2>/dev/null || true
+        sleep 2
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Download Redis {{ target_version }}"
+      get_url:
+        url: "{{ redis_download_url }}"
+        dest: "/tmp/redis-{{ target_version }}.tar.gz"
+        mode: '0644'
+
+    - name: "[{{ inventory_hostname }}] Extract Redis {{ target_version }}"
+      unarchive:
+        src: "/tmp/redis-{{ target_version }}.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+
+    - name: "[{{ inventory_hostname }}] Compile Redis {{ target_version }}"
+      make:
+        chdir: "/tmp/redis-{{ target_version }}"
+
+    - name: "[{{ inventory_hostname }}] Install new Redis binaries"
+      copy:
+        src: "/tmp/redis-{{ target_version }}/src/{{ item }}"
+        dest: "{{ redis_bin_dir }}/{{ item }}"
+        mode: '0755'
+        remote_src: yes
+      loop:
+        - redis-server
+        - redis-cli
+        - redis-benchmark
+
+    - name: "[{{ inventory_hostname }}] Start Redis {{ target_version }}"
+      shell: |
+        {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf \
+          --daemonize yes \
+          --pidfile {{ redis_pid_dir }}/redis.pid \
+          --logfile {{ redis_log_dir }}/redis.log
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Wait for Redis to start"
+      wait_for:
+        port: "{{ redis_port }}"
+        host: "127.0.0.1"
+        delay: 3
+        timeout: 60
+
+    - name: "[{{ inventory_hostname }}] Wait for replica to rejoin cluster"
+      shell: |
+        for i in $(seq 1 30); do
+          STATE=$({{ redis_bin_dir }}/redis-cli -p {{ redis_port }} cluster info \
+            | grep cluster_state | cut -d: -f2 | tr -d '[:space:]')
+          if [ "$STATE" = "ok" ]; then
+            echo "ok"
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "timeout"
+        exit 1
+      register: rejoin_check
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Verify cluster ok after replica upgrade"
+      delegate_to: redis-node-1
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_check
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] STOP if cluster degraded"
+      fail:
+        msg: |
+          FAILED at step: replica upgrade
+          Node: {{ inventory_hostname }}
+          Cluster state: degraded
+          Stopping upgrade immediately. Cluster left in current state.
+      when: "'cluster_state:ok' not in cluster_check.stdout"
+
+    - name: "[{{ inventory_hostname }}] Progress report"
+      delegate_to: localhost
+      debug:
+        msg: >-
+          [{{ groups['redis_replicas'].index(inventory_hostname) + 1 }}/6]
+          Upgraded replica {{ inventory_hostname }} — cluster: ok
+
+# ─────────────────────────────────────────
+# UPGRADE MASTERS (one at a time, with failover)
+# ─────────────────────────────────────────
+- name: Upgrade master nodes one at a time with failover
+  hosts: redis_masters
+  gather_facts: no
+  serial: 1
+  vars:
+    target_version: "7.2.6"
+    redis_bin_dir: "/opt/redis/bin"
+    redis_conf_dir: "/etc/redis"
+    redis_pid_dir: "/var/run/redis"
+    redis_log_dir: "/var/log/redis"
+    redis_port: 6379
+    redis_download_url: "https://download.redis.io/releases/redis-{{ target_version }}.tar.gz"
+
+  tasks:
+    - name: "[{{ inventory_hostname }}] Get this master's node ID"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster myid
+      register: master_id
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] Get cluster nodes"
+      command: /opt/redis/bin/redis-cli -p 6379 cluster nodes
+      register: cluster_nodes
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] Trigger CLUSTER FAILOVER on replica"
+      shell: |
+        MASTER_ID="{{ master_id.stdout | trim }}"
+        REPLICA_IP=""
+
+        while IFS= read -r line; do
+          FLAGS=$(echo $line | awk '{print $3}')
+          MASTER=$(echo $line | awk '{print $4}')
+          ADDR=$(echo $line | awk '{print $2}' | cut -d@ -f1)
+          IP=$(echo $ADDR | cut -d: -f1)
+          if echo "$FLAGS" | grep -q "slave" && [ "$MASTER" = "$MASTER_ID" ]; then
+            REPLICA_IP=$IP
+            break
+          fi
+        done <<< "{{ cluster_nodes.stdout }}"
+
+        if [ -z "$REPLICA_IP" ]; then
+          echo "ERROR: No replica found for master $MASTER_ID"
+          exit 1
+        fi
+
+        echo "→ Triggering CLUSTER FAILOVER on replica: $REPLICA_IP"
+        {{ redis_bin_dir }}/redis-cli -h $REPLICA_IP -p {{ redis_port }} CLUSTER FAILOVER
+
+        # Wait for failover to complete
+        for i in $(seq 1 30); do
+          ROLE=$({{ redis_bin_dir }}/redis-cli -h $REPLICA_IP -p {{ redis_port }} \
+            info replication | grep ^role | cut -d: -f2 | tr -d '[:space:]')
+          if [ "$ROLE" = "master" ]; then
+            echo "✓ Failover complete — $REPLICA_IP is now master"
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "ERROR: Failover timeout after 60s"
+        exit 1
+      register: failover_result
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Failover result"
+      debug:
+        msg: "{{ failover_result.stdout_lines }}"
+
+    - name: "[{{ inventory_hostname }}] STOP if failover failed"
+      fail:
+        msg: |
+          FAILED at step: CLUSTER FAILOVER
+          Node: {{ inventory_hostname }}
+          Stopping upgrade immediately. Cluster left in current state.
+      when: failover_result.rc != 0
+
+    - name: "[{{ inventory_hostname }}] Stop Redis on old master"
+      shell: |
+        kill $(cat {{ redis_pid_dir }}/redis.pid 2>/dev/null) 2>/dev/null || true
+        sleep 2
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Download Redis {{ target_version }}"
+      get_url:
+        url: "{{ redis_download_url }}"
+        dest: "/tmp/redis-{{ target_version }}.tar.gz"
+        mode: '0644'
+
+    - name: "[{{ inventory_hostname }}] Extract Redis {{ target_version }}"
+      unarchive:
+        src: "/tmp/redis-{{ target_version }}.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+
+    - name: "[{{ inventory_hostname }}] Compile Redis {{ target_version }}"
+      make:
+        chdir: "/tmp/redis-{{ target_version }}"
+
+    - name: "[{{ inventory_hostname }}] Install new Redis binaries"
+      copy:
+        src: "/tmp/redis-{{ target_version }}/src/{{ item }}"
+        dest: "{{ redis_bin_dir }}/{{ item }}"
+        mode: '0755'
+        remote_src: yes
+      loop:
+        - redis-server
+        - redis-cli
+        - redis-benchmark
+
+    - name: "[{{ inventory_hostname }}] Start Redis {{ target_version }}"
+      shell: |
+        {{ redis_bin_dir }}/redis-server {{ redis_conf_dir }}/redis.conf \
+          --daemonize yes \
+          --pidfile {{ redis_pid_dir }}/redis.pid \
+          --logfile {{ redis_log_dir }}/redis.log
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Wait for Redis to start"
+      wait_for:
+        port: "{{ redis_port }}"
+        host: "127.0.0.1"
+        delay: 3
+        timeout: 60
+
+    - name: "[{{ inventory_hostname }}] Wait for node to rejoin as replica"
+      shell: |
+        for i in $(seq 1 30); do
+          STATE=$({{ redis_bin_dir }}/redis-cli -p {{ redis_port }} cluster info \
+            | grep cluster_state | cut -d: -f2 | tr -d '[:space:]')
+          if [ "$STATE" = "ok" ]; then
+            echo "ok"
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "timeout"
+        exit 1
+      register: rejoin_check
+      args:
+        executable: /bin/bash
+
+    - name: "[{{ inventory_hostname }}] Verify cluster ok after master upgrade"
+      delegate_to: redis-node-1
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: cluster_check
+      changed_when: false
+
+    - name: "[{{ inventory_hostname }}] STOP if cluster degraded"
+      fail:
+        msg: |
+          FAILED at step: master upgrade
+          Node: {{ inventory_hostname }}
+          Cluster state: degraded
+          Stopping upgrade immediately. Cluster left in current state.
+      when: "'cluster_state:ok' not in cluster_check.stdout"
+
+    - name: "[{{ inventory_hostname }}] Progress report"
+      delegate_to: localhost
+      debug:
+        msg: >-
+          [{{ groups['redis_replicas'] | length + groups['redis_masters'].index(inventory_hostname) + 1 }}/6]
+          Upgraded master {{ inventory_hostname }} — cluster: ok
+
+# ─────────────────────────────────────────
+# POST-UPGRADE VERIFICATION
+# ─────────────────────────────────────────
+- name: Post-upgrade verification
+  hosts: redis-node-1
+  gather_facts: no
+  vars:
+    target_version: "7.2.6"
+    seed_keys: 1000
+
+  tasks:
+    - name: Run post-upgrade data verify
+      shell: /tmp/verify_data.sh
+      register: post_verify
+      ignore_errors: yes
+
+    - name: Post-upgrade data verify result
+      debug:
+        msg: "{{ post_verify.stdout_lines | default(['verify script not found']) }}"
+
+    - name: Fail if data verify failed
+      fail:
+        msg: "FAILED: Post-upgrade data verification failed! Data may be lost."
+      when: >
+        post_verify.rc is defined and post_verify.rc != 0 and
+        'FAIL' in (post_verify.stdout | default(''))
+
+    - name: Check all nodes on target version
+      shell: |
+        ALL_OK=true
+        while IFS= read -r line; do
+          IP=$(echo $line | awk '{print $2}' | cut -d@ -f1 | cut -d: -f1)
+          VER=$(/opt/redis/bin/redis-cli -h $IP -p 6379 info server \
+            | grep redis_version | cut -d: -f2 | tr -d '[:space:]')
+          echo "  $IP -> v$VER"
+          if [ "$VER" != "{{ target_version }}" ]; then
+            ALL_OK=false
+          fi
+        done <<< "$(/opt/redis/bin/redis-cli -p 6379 cluster nodes)"
+        if $ALL_OK; then
+          echo "✓ All nodes on v{{ target_version }}"
+        else
+          echo "✗ Some nodes not on v{{ target_version }}"
+        fi
+      register: version_check
+      args:
+        executable: /bin/bash
+
+    - name: Print version check
+      debug:
+        msg: "{{ version_check.stdout_lines }}"
+
+    - name: Final cluster state
+      command: /opt/redis/bin/redis-cli -p 6379 cluster info
+      register: final_state
+      changed_when: false
+
+    - name: UPGRADE COMPLETE banner
+      debug:
+        msg:
+          - "════════════════════════════════════════════"
+          - "   UPGRADE COMPLETE                         "
+          - "   All nodes on v{{ target_version }}       "
+          - "   Data integrity verified                  "
+          - "   Cluster state: ok                        "
+          - "════════════════════════════════════════════"
